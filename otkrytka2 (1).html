@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Мой ребёнок)</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;background:#000;overflow:hidden;
+    -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;}
+  #snow{position:fixed;inset:0;z-index:2;pointer-events:none;}
+  #stage{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;z-index:1;}
+  #heart{position:relative;width:100%;height:100%;animation:beat 1.8s ease-in-out infinite;}
+  @keyframes beat{0%,100%{transform:scale(1)}12%{transform:scale(1.035)}24%{transform:scale(1)}38%{transform:scale(1.02)}52%{transform:scale(1)}}
+  .word{position:absolute;white-space:nowrap;will-change:transform;font-family:"PT Sans",Arial,sans-serif;
+        text-shadow:0 0 6px rgba(255,110,150,.35);}
+  #note{position:absolute;white-space:nowrap;transform:translate(-50%,-50%);
+        font-family:Georgia,"PT Serif",serif;font-style:italic;color:#ffd9e4;z-index:3;
+        text-shadow:0 0 12px rgba(255,150,180,.85),0 0 32px rgba(255,80,130,.55);letter-spacing:.06em;
+        transition:opacity .5s ease;}
+  #hint{position:fixed;left:0;right:0;bottom:4.5vh;text-align:center;z-index:4;pointer-events:none;
+        font-family:"PT Sans",Arial,sans-serif;font-size:14px;letter-spacing:.14em;
+        color:rgba(255,255,255,.42);transition:opacity .6s ease;}
+  #hint.off{opacity:0;}
+</style>
+</head>
+<body>
+<canvas id="snow"></canvas>
+<div id="stage"><div id="heart"><div id="note">мой ребёнок)</div></div></div>
+<div id="hint">коснись экрана</div>
+<script>
+const phrases = [
+"Я люблю тебя","Я тебя люблю","I love you","Te amo","Te quiero","Je t'aime",
+"Ich liebe dich","Ti amo","Eu te amo","Seni seviyorum","Kocham cię","Miluji tě",
+"Te iubesc","S'agapo","Es tevi mīlu","Aš tave myliu","Jeg elsker deg",
+"Jag älskar dig","Minä rakastan sinua","Ég elska þig","Volim te","Обичам те",
+"Szeretlek","Mahal kita","Nakupenda","T'estimo","Gráim thú","Ez te hez dikim",
+"Ma armastan sind","Ljubim te","Ngiyakuthanda","Mi amas vin","Ami tomake bhalobashi",
+"Sarang hae","Wo ai ni","Aishiteru","Habibti","Ana bahibbak","Mon cheri amour"];
+const colors = ['#ffffff','#ffd0dc','#ff8fb2','#ffb8cc','#fff0f4','#ff6b8a'];
+const heartEl = document.getElementById('heart');
+const noteEl  = document.getElementById('note');
+const hintEl  = document.getElementById('hint');
+const REDUCED = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+let words = [];          // {el, hx, hy, home}
+let phase = 'home';      // home | scatter | return
+let returnTimer = null;
+
+// ---- кривая сердца и заливка ----
+function heartGeom(){
+  const N = 900, raw = [];
+  let minX=1e9,maxX=-1e9,minY=1e9,maxY=-1e9;
+  for(let i=0;i<=N;i++){
+    const t = i/N*2*Math.PI;
+    const x = 16*Math.pow(Math.sin(t),3);
+    const y = 13*Math.cos(t)-5*Math.cos(2*t)-2*Math.cos(3*t)-Math.cos(4*t);
+    raw.push([x,y]);
+    if(x<minX)minX=x; if(x>maxX)maxX=x;
+    if(y<minY)minY=y; if(y>maxY)maxY=y;
+  }
+  return {raw, minX, maxX, minY, maxY};
+}
+function inHeart(raw, x, y){
+  let inside=false;
+  for(let i=0,j=raw.length-1;i<raw.length;j=i++){
+    const xi=raw[i][0], yi=raw[i][1], xj=raw[j][0], yj=raw[j][1];
+    if(((yi>y)!=(yj>y)) && (x < (xj-xi)*(y-yi)/(yj-yi)+xi)) inside=!inside;
+  }
+  return inside;
+}
+function makeWord(px, py, ang, fs, op){
+  const el = document.createElement('span');
+  el.className = 'word';
+  el.textContent = phrases[(Math.random()*phrases.length)|0];
+  el.style.left = px + 'px';
+  el.style.top = py + 'px';
+  el.style.fontSize = fs + 'px';
+  el.style.color = colors[(Math.random()*colors.length)|0];
+  el.style.opacity = op;
+  const home = 'translate(-50%,-50%) rotate(' + ang.toFixed(1) + 'deg)';
+  el.style.transform = home;
+  heartEl.appendChild(el);
+  words.push({el: el, hx: px, hy: py, home: home});
+}
+function buildHeart(){
+  heartEl.querySelectorAll('.word').forEach(w=>w.remove());
+  words = []; phase = 'home'; clearTimeout(returnTimer);
+  noteEl.style.opacity = '1';
+  const W = heartEl.clientWidth || window.innerWidth;
+  const H = heartEl.clientHeight || window.innerHeight;
+  const S = Math.min(W, H);
+  const scale = S * 0.92 / 33;
+  const fscale = S / 420;
+  const g = heartGeom();
+  const midX=(g.minX+g.maxX)/2, midY=(g.minY+g.maxY)/2;
+  const PX = x => W/2 + (x-midX)*scale;
+  const PY = y => H/2 - (y-midY)*scale;
+
+  // 1) контур: слова вдоль кривой
+  const raw = g.raw, N = raw.length - 1;
+  const cum=[0];
+  for(let i=1;i<=N;i++) cum.push(cum[i-1]+Math.hypot(raw[i][0]-raw[i-1][0], raw[i][1]-raw[i-1][1]));
+  const L = cum[N];
+  function pointAt(s){
+    let lo=0, hi=N;
+    while(lo<hi){const m=(lo+hi)>>1; if(cum[m]<s) lo=m+1; else hi=m;}
+    const i=Math.min(Math.max(lo,1),N);
+    const seg=(s-cum[i-1])/((cum[i]-cum[i-1])||1);
+    return [raw[i-1][0]+(raw[i][0]-raw[i-1][0])*seg,
+            raw[i-1][1]+(raw[i][1]-raw[i-1][1])*seg];
+  }
+  function tangentAt(s){
+    const e=Math.max(1e-4, L*0.002);
+    const a=pointAt(s-e), b=pointAt(Math.min(s+e,L));
+    return [b[0]-a[0], b[1]-a[1]];
+  }
+  for(let i=0;i<150;i++){
+    const s = Math.random()*L;
+    const [x,y] = pointAt(s);
+    const [dx,dy] = tangentAt(s);
+    let ang = Math.atan2(-dy, dx)*180/Math.PI;
+    if(!isFinite(ang)) ang = 0;
+    ang += (Math.random()*56 - 28);
+    const len = Math.hypot(dx,dy)||1;
+    const nx = -dy/len, ny = dx/len;
+    const j = (Math.random()*2-1)*0.12*scale;
+    makeWord(PX(x)+nx*j, PY(y)+ny*j, ang,
+             (9 + Math.random()*5)*fscale, (0.65 + Math.random()*0.35).toFixed(2));
+  }
+
+  // 2) заполнение: сетка со сдвигом, только точки внутри сердца
+  const cols = 14;
+  const cellW = (g.maxX-g.minX)/cols;
+  const rows = Math.max(8, Math.round((g.maxY-g.minY)/cellW));
+  const cells = [];
+  for(let r=0;r<rows;r++){
+    for(let c=0;c<cols;c++){
+      const cx = g.minX + (c + 0.5 + (Math.random()-0.5)*0.8)*cellW;
+      const cy = g.minY + (r + 0.5 + (Math.random()-0.5)*0.8)*cellW;
+      if(inHeart(raw, cx, cy)) cells.push([cx, cy]);
+    }
+  }
+  for(const [cx, cy] of cells){
+    const big = Math.random() < 0.12;
+    makeWord(PX(cx), PY(cy),
+             Math.random()*100 - 50,
+             (big ? 12 + Math.random()*4 : 8 + Math.random()*4.5)*fscale,
+             (0.45 + Math.random()*0.45).toFixed(2));
+  }
+
+  noteEl.style.left = W/2 + 'px';
+  noteEl.style.top = (H/2 + 3.2*scale) + 'px';
+  noteEl.style.fontSize = Math.max(18, S*0.058) + 'px';
+}
+
+// ---- рассыпание и сбор ----
+function scatter(){
+  phase = 'scatter';
+  clearTimeout(returnTimer);
+  noteEl.style.opacity = '0.12';
+  const W = window.innerWidth, H = window.innerHeight;
+  const dur = REDUCED ? '0.01s' : null;
+  for(const w of words){
+    const tx = (Math.random()*1.25 - 0.125)*W;
+    const ty = (Math.random()*1.25 - 0.125)*H;
+    const rot = Math.random()*640 - 320;
+    const sc = 0.7 + Math.random()*1.1;
+    if(dur){
+      w.el.style.transition = 'transform ' + dur;
+    } else {
+      w.el.style.transition = 'transform ' + (0.5 + Math.random()*0.45).toFixed(2) +
+        's cubic-bezier(.4,0,.8,.4) ' + (Math.random()*0.22).toFixed(2) + 's';
+    }
+    w.el.style.transform = 'translate(' + (tx-w.hx).toFixed(0) + 'px,' + (ty-w.hy).toFixed(0) + 'px)' +
+      ' rotate(' + rot.toFixed(0) + 'deg) scale(' + sc.toFixed(2) + ')';
+  }
+  if(hintEl) hintEl.classList.add('off');
+  returnTimer = setTimeout(assemble, REDUCED ? 700 : 1400);
+}
+function assemble(){
+  phase = 'return';
+  noteEl.style.opacity = '1';
+  const dur = REDUCED ? '0.01s' : null;
+  for(const w of words){
+    if(dur){
+      w.el.style.transition = 'transform ' + dur;
+    } else {
+      w.el.style.transition = 'transform ' + (0.9 + Math.random()*0.7).toFixed(2) +
+        's cubic-bezier(.3,1.3,.35,1) ' + (Math.random()*0.45).toFixed(2) + 's';
+    }
+    w.el.style.transform = w.home;
+  }
+  returnTimer = setTimeout(()=>{ phase = 'home'; }, REDUCED ? 400 : 1900);
+}
+document.addEventListener('pointerdown', function(){
+  if(phase === 'scatter') return;   // пока разлетаются — ждём
+  scatter();                        // в том числе повторное касание во время сбора
+});
+
+// ---- снег ----
+const cv = document.getElementById('snow');
+const ctx = cv.getContext('2d');
+let flakes = [];
+let W2 = 0, H2 = 0;
+
+function resizeSnow(){
+  const dpr = Math.min(window.devicePixelRatio||1, 2);
+  W2 = window.innerWidth; H2 = window.innerHeight;
+  cv.width = W2*dpr; cv.height = H2*dpr;
+  cv.style.width = W2+'px'; cv.style.height = H2+'px';
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  const n = Math.min(340, Math.round(W2*H2/4200));
+  flakes = [];
+  for(let i=0;i<n;i++){
+    flakes.push({
+      x: Math.random()*W2,
+      y: Math.random()*H2,
+      r: 0.7 + Math.random()*2.8,
+      vy: 1.4 + Math.random()*4.2,
+      vx: (Math.random()*2-1)*1.4,
+      ph: Math.random()*6.28,
+      fq: 0.4 + Math.random()*1.6,
+      a: 0.45 + Math.random()*0.5
+    });
+  }
+}
+
+let frame = 0;
+function drawSnow(){
+  ctx.clearRect(0,0,W2,H2);
+  ctx.fillStyle = '#fff';
+  for(const f of flakes){
+    ctx.globalAlpha = f.a;
+    ctx.beginPath();
+    ctx.arc(f.x, f.y, f.r, 0, 6.2832);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+function stepSnow(){
+  frame++;
+  for(const f of flakes){
+    f.y += f.vy;
+    f.x += f.vx + Math.sin(frame*0.02*f.fq + f.ph)*0.7;
+    if(f.x < -10) f.x = W2+10; else if(f.x > W2+10) f.x = -10;
+    if(f.y > H2+8){ f.y = -8; f.x = Math.random()*W2; f.vy = 1.4+Math.random()*4.2; f.vx=(Math.random()*2-1)*1.4; }
+  }
+  drawSnow();
+  requestAnimationFrame(stepSnow);
+}
+
+function initAll(){ buildHeart(); resizeSnow(); }
+let rt;
+window.addEventListener('resize', ()=>{ clearTimeout(rt); rt = setTimeout(initAll, 150); });
+initAll();
+if (REDUCED){
+  heartEl.style.animation = 'none';
+  drawSnow();
+} else {
+  stepSnow();
+}
+</script>
+</body>
+</html>
